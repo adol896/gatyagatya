@@ -57,7 +57,7 @@
             opacity: 1;
         }
 
-        /* 初回クリックでマイク＆効果音を有効化するオーバーレイ（クリック後は完全消去） */
+        /* 初回クリックでマイク＆効果音を有効化するオーバーレイ（?mic=1時は非表示） */
         #startup-overlay {
             position: fixed;
             inset: 0;
@@ -381,7 +381,7 @@
         .gacha-open-bottom { animation: gachaLidBottom 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
 
         /* =========================================================================
-           カプセル中身の結果カード（10〜13秒表示 → 画面下へフェードアウト）
+           カプセル中身の結果カード（11.5秒表示 → 画面下へフェードアウト）
            ========================================================================= */
         #gacha-hero-anchor {
             position: absolute;
@@ -463,7 +463,7 @@
             line-height: 1.5;
         }
 
-        /* 結果表示タイマーバー（残り時間をさりげなく表示） */
+        /* 結果表示タイマーバー */
         .gacha-timer-bar-wrap {
             width: 100%;
             height: 4px;
@@ -517,12 +517,12 @@
 </head>
 <body>
 
-    <!-- 初回クリック用スタートボタン（マイクと効果音の制限を解除） -->
+    <!-- 初回クリック用スタートボタン（?mic=1時は自動非表示） -->
     <div id="startup-overlay">
         <button id="startup-btn">🎤 クリックして音声認識＆効果音をスタート</button>
         <div id="startup-hint">
             スタート後、画面は完全透過になります。<br>
-            「ガチャポン」「ガシャポン」と言うと自動排出 / Hキーでテスト / Dキーで背景切替
+            「ガチャポン」「ガシャポン」と言うと自動排出 / Hキー・画面クリックでテスト / Dキーで背景切替
         </div>
     </div>
 
@@ -596,22 +596,24 @@
     /* =========================================================================
        設定定数
        ========================================================================= */
-    // カプセルの中身を表示する時間（ミリ秒）: 10〜13秒の中央値 11.5秒
     const RESULT_DISPLAY_DURATION_MS = 11500;
-    // 同じ言葉を連続誤認識しないためのクールダウン（ミリ秒）
     const VOICE_COOLDOWN_MS = 3500;
-    // 反応するキーワード（ひらがな・カタカナ・漢字・英語揺れ対応）
     const TRIGGER_KEYWORDS = [
         'ガチャポン', 'がちゃぽん', 'ガシャポン', 'がしゃぽん',
         'ガチャガチャ', 'がちゃがちゃ', 'ガチャ', 'がちゃ', 'ガシャ', 'がしゃ',
         'gachapon', 'gashapon'
     ];
 
+    // URLパラメータ取得
+    const urlParams = new URLSearchParams(window.location.search);
+    const isMicAutoMode = urlParams.get('mic') === '1' || urlParams.get('auto') === '1';
+    const isUiHidden = isMicAutoMode || urlParams.get('ui') === '0';
+    let soundEnabled = urlParams.get('sound') !== '0';
+
     /* =========================================================================
        Web Audio API 効果音エンジン（OBS自動起動・リッチSE対応）
        ========================================================================= */
     const audioCtx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
-    let soundEnabled = true;
 
     function ensureAudioReady() {
         if (!soundEnabled || !audioCtx) return null;
@@ -621,7 +623,6 @@
         return audioCtx;
     }
 
-    // 1. 筐体ポップイン出現音（「ポーン！」）
     function playMachineAppearSE() {
         const ctx = ensureAudioReady();
         if (!ctx) return;
@@ -638,7 +639,6 @@
         osc.connect(gain); gain.connect(ctx.destination);
         osc.start(now); osc.stop(now + 0.3);
 
-        // キラッと小さなベル
         const bell = ctx.createOscillator();
         const bGain = ctx.createGain();
         bell.type = 'triangle';
@@ -649,12 +649,10 @@
         bell.start(now + 0.08); bell.stop(now + 0.3);
     }
 
-    // 2. ハンドル回転＆ドーム内カプセル攪拌音（「ガチャガチャッ＋コロコロ」）
     function playGachaCrankSE() {
         const ctx = ensureAudioReady();
         if (!ctx) return;
         const now = ctx.currentTime;
-        // メカ的なクリック回転音
         for (let i = 0; i < 4; i++) {
             const t = now + i * 0.11;
             const osc = ctx.createOscillator();
@@ -667,7 +665,6 @@
             osc.connect(gain); gain.connect(ctx.destination);
             osc.start(t); osc.stop(t + 0.1);
         }
-        // カプセル同士がぶつかる「コロコロ」音
         const rattleFreqs = [880, 1120, 960, 1340, 1020, 1250];
         rattleFreqs.forEach((f, idx) => {
             const t = now + 0.05 + idx * 0.07;
@@ -682,7 +679,6 @@
         });
     }
 
-    // 3. カプセル排出音（「ポンッ！」＋バウンド）
     function playGachaPopSE() {
         const ctx = ensureAudioReady();
         if (!ctx) return;
@@ -697,7 +693,6 @@
         osc.connect(gain); gain.connect(ctx.destination);
         osc.start(now); osc.stop(now + 0.19);
 
-        // 着地バウンドの小さな音
         const bounce = ctx.createOscillator();
         const bGain = ctx.createGain();
         bounce.type = 'sine';
@@ -709,7 +704,6 @@
         bounce.start(now + 0.42); bounce.stop(now + 0.54);
     }
 
-    // 4. カットインテロップ音（キラーン！）
     function playCutinTelopSE(stars = 4) {
         const ctx = ensureAudioReady();
         if (!ctx) return;
@@ -740,7 +734,6 @@
         } catch (e) {}
     }
 
-    // 5. 開封直前の振動・期待感ビルドアップ音（ドラムロール風パルス）
     function playCapsuleVibrateSE(stars = 3) {
         const ctx = ensureAudioReady();
         if (!ctx) return;
@@ -762,12 +755,10 @@
         }
     }
 
-    // 6. カプセル開封「パカッ！」＋爆発音
     function playCapsuleOpenSE(stars = 3) {
         const ctx = ensureAudioReady();
         if (!ctx) return;
         const now = ctx.currentTime;
-        // 弾ける「ポン！」
         const pop = ctx.createOscillator();
         const pGain = ctx.createGain();
         pop.type = 'sine';
@@ -778,7 +769,6 @@
         pop.connect(pGain); pGain.connect(ctx.destination);
         pop.start(now); pop.stop(now + 0.16);
 
-        // レアリティが高いほど豪華なキラキラノイズ
         if (stars >= 4) {
             playGachaCymbalSE(stars >= 5 ? 1.45 : 1.0, stars >= 5 ? 0.34 : 0.22);
         }
@@ -802,7 +792,6 @@
         noise.start(now); noise.stop(now + duration);
     }
 
-    // 7. ファンファーレ＆余韻アルペジオ（レアリティ別）
     function playGachaFanfareSE(rarityKey, stars) {
         const ctx = ensureAudioReady();
         if (!ctx) return;
@@ -828,7 +817,6 @@
             osc.start(t); osc.stop(t + 0.48);
         });
 
-        // ★4以上は煌めく余韻ベル・アルペジオ
         if (stars >= 4 || rarityKey === 'SR' || rarityKey === 'UR') {
             const shimmer = stars >= 5
                 ? [1567.98, 2093.0, 2637.02, 3135.96]
@@ -847,7 +835,6 @@
         }
     }
 
-    // 8. 結果カード退場音（さりげないフェードアウト「スゥッ…」）
     function playFadeOutSE() {
         const ctx = ensureAudioReady();
         if (!ctx) return;
@@ -864,7 +851,7 @@
     }
 
     /* =========================================================================
-       レアリティ・カプセルデータ定義（全18テーマ・2,160種）
+       レアリティ・カプセルデータ定義
        ========================================================================= */
     const GACHA_RARITIES = [
         { key: 'C', label: 'COMMON', frameEmoji: '🟢', frameClass: 'frame-green', badgeBg: '#16a34a', badgeColor: '#ffffff', weight: 40 },
@@ -984,7 +971,7 @@
     ];
 
     /* =========================================================================
-       トースト通知（必要時のみ一時表示）
+       トースト通知
        ========================================================================= */
     let toastTimer = null;
     function showVoiceToast(msg, duration = 2600) {
@@ -1119,7 +1106,6 @@
         }
     }
 
-    /* メイン再生シーケンス */
     function playVoiceGachaSequence() {
         const now = Date.now();
         if (gachaIsPlaying || (now - lastTriggerTime < VOICE_COOLDOWN_MS)) return;
@@ -1156,7 +1142,6 @@
         const heroRaysEl = document.getElementById('gacha-hero-rays');
         const timerBar = document.getElementById('gacha-timer-bar');
 
-        // 初期化
         machineCap.style.background = item.capBg;
         machineBase.style.background = item.baseBg;
         stageEl.style.display = 'flex';
@@ -1167,7 +1152,6 @@
         backdropEl.style.display = 'none';
         cutinEl.style.display = 'none';
 
-        // 1. 筐体出現 & ポップイン音
         machineWrap.className = 'machine-enter';
         machineEl.classList.remove('gacha-anim-shake');
         crankEl.classList.remove('gacha-anim-crank');
@@ -1181,7 +1165,6 @@
             playGachaCrankSE();
         }, 380);
 
-        // 2. カプセル排出（筐体を引っ込めて中央へカプセルを飛来）
         const tEject = setTimeout(() => {
             domeCaps.forEach(c => c.classList.remove('gacha-anim-stir'));
             machineWrap.className = 'machine-exit';
@@ -1216,14 +1199,12 @@
             }
         }, 1000);
 
-        // 3. カプセル振動 & ビルドアップ音
         const tVib = setTimeout(() => {
             capEl.classList.add('gacha-anim-vibrate');
             playCapsuleVibrateSE(stars);
             if (stars >= 4) triggerContainerShake();
         }, 1700);
 
-        // 4. 開封 & 結果カード表示（11.5秒間）
         const tOpen = setTimeout(() => {
             capEl.classList.remove('gacha-anim-vibrate');
             capTop.classList.add('gacha-open-top');
@@ -1252,7 +1233,6 @@
             document.getElementById('gacha-hero-season').textContent = item.seasonLabel;
             document.getElementById('gacha-hero-fortune').textContent = item.fortune;
 
-            // タイマーバー再生
             timerBar.style.animation = 'none';
             void timerBar.offsetWidth;
             timerBar.style.animation = `timerShrink ${RESULT_DISPLAY_DURATION_MS}ms linear forwards`;
@@ -1261,14 +1241,12 @@
             heroEl.classList.add('gacha-anim-hero-pop');
         }, 2280);
 
-        // フローティング待機状態へ移行
         const tFloat = setTimeout(() => {
             capWrap.style.display = 'none';
             heroEl.classList.remove('gacha-anim-hero-pop');
             heroEl.classList.add('gacha-anim-hero-float');
         }, 2860);
 
-        // 5. 11.5秒経過後に画面下へフェードアウト
         const tFadeOut = setTimeout(() => {
             playFadeOutSE();
             heroEl.classList.remove('gacha-anim-hero-float');
@@ -1277,7 +1255,6 @@
             backdropEl.style.opacity = '0';
         }, 2280 + RESULT_DISPLAY_DURATION_MS);
 
-        // 6. 完全透明待機状態へリセット
         const tClean = setTimeout(() => {
             stageEl.style.display = 'none';
             backdropEl.style.opacity = '1';
@@ -1294,7 +1271,6 @@
 
     /* =========================================================================
        Web Speech API 音声認識（常時リスニング・自動復帰対応）
-       「ガチャポン」「ガシャポン」等で自動起動
        ========================================================================= */
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     let recognition = null;
@@ -1303,7 +1279,7 @@
 
     function startVoiceRecognition() {
         if (!SpeechRecognition) {
-            showVoiceToast('⚠️ お使いの環境は音声認識非対応です（Chrome推奨 / Hキーでテスト可）', 5000);
+            showVoiceToast('⚠️ OBS内蔵ブラウザは音声認識非対応です（Hキー・画面クリックで発動可）', 6000);
             return;
         }
         if (isPermissionDenied) return;
@@ -1335,14 +1311,13 @@
             recognition.onerror = (event) => {
                 if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
                     isPermissionDenied = true;
-                    showVoiceToast('⚠️ マイク許可がブロックされています（HTTPS環境・Chromeで開いてください）', 6000);
+                    showVoiceToast('⚠️ マイク許可がブロックされています（Hキー・画面クリックで発動可）', 6000);
                 }
             };
 
             recognition.onend = () => {
                 isRecognizing = false;
                 if (isPermissionDenied) return;
-                // 配信中に途切れても自動で再接続
                 setTimeout(() => {
                     try { recognition.start(); } catch (e) {}
                 }, 400);
@@ -1355,10 +1330,7 @@
     }
 
     /* =========================================================================
-       テスト・確認用ショートカットキー（画面にはUIを出さない）
-       Hキー：手動テスト排出
-       Dキー：背景プレビュー切替（透過 → 暗色 → 緑）
-       Sキー：音声認識ステータス確認トースト
+       テスト・確認用操作（Hキー / 画面クリック / Dキー / Sキー）
        ========================================================================= */
     let bgModeIdx = 0;
     const bgModes = ['', 'bg-preview-dark', 'bg-preview-green'];
@@ -1374,8 +1346,26 @@
             const labels = ['背景: 透過 (OBS本番)', '背景: 暗色 (確認用)', '背景: 緑 (クロマキー)'];
             showVoiceToast(labels[bgModeIdx], 1800);
         } else if (key === 's') {
-            showVoiceToast(isRecognizing ? '🎤 マイク認識: 稼働中（「ガチャポン」で発動）' : '🎤 マイク認識: 待機/再接続中...', 2500);
+            showVoiceToast(
+                isRecognizing
+                    ? '🎤 マイク認識: 稼働中（「ガチャポン」で発動）'
+                    : (SpeechRecognition ? '🎤 マイク認識: 待機/再接続中...' : '⚠️ 音声認識非対応（Hキー・クリックで発動可）'),
+                2500
+            );
         }
+    });
+
+    // OBSの「対話」ウィンドウで画面をクリックするだけでガチャを回せるように対応
+    window.addEventListener('pointerdown', (e) => {
+        const overlay = document.getElementById('startup-overlay');
+        if (overlay && overlay.style.display !== 'none' && !overlay.classList.contains('is-hidden')) {
+            return;
+        }
+        ensureAudioReady();
+        if (isMicAutoMode && !isRecognizing && !isPermissionDenied) {
+            startVoiceRecognition();
+        }
+        playVoiceGachaSequence();
     });
 
     /* =========================================================================
@@ -1384,9 +1374,7 @@
     window.addEventListener('DOMContentLoaded', () => {
         initGachaDomeCapsules();
 
-        // URLパラメータ ?bg=green / ?bg=dark による初期背景切替
-        const params = new URLSearchParams(window.location.search);
-        const bgParam = params.get('bg');
+        const bgParam = urlParams.get('bg');
         if (bgParam === 'green') {
             bgModeIdx = 2;
             document.body.className = 'bg-preview-green';
@@ -1395,11 +1383,18 @@
             document.body.className = 'bg-preview-dark';
         }
 
-        // 初回クリックで音声認識とAudioContextを確実に有効化
         const overlay = document.getElementById('startup-overlay');
         const startBtn = document.getElementById('startup-btn');
-        if (overlay && startBtn) {
-            startBtn.addEventListener('click', () => {
+
+        // ?mic=1 または ?ui=0 の場合は初回オーバーレイを出さず即座に透過スタンバイ
+        if (isUiHidden && overlay) {
+            overlay.style.display = 'none';
+            overlay.classList.add('is-hidden');
+            ensureAudioReady();
+            startVoiceRecognition();
+        } else if (overlay && startBtn) {
+            startBtn.addEventListener('click', (e) => {
+                e.stopPropagation();
                 ensureAudioReady();
                 overlay.classList.add('is-hidden');
                 setTimeout(() => { overlay.style.display = 'none'; }, 450);
