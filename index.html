@@ -610,6 +610,21 @@
     const isUiHidden = isMicAutoMode || urlParams.get('ui') === '0';
     let soundEnabled = urlParams.get('sound') !== '0';
 
+    // 役割（'auto' = 通常 / 'mic' = マイク専用送信側 / 'listener' = OBS受信専用）
+    const roleParam = (urlParams.get('role') || 'auto').toLowerCase();
+    const isMicSenderMode = roleParam === 'mic';
+    const isListenerMode = roleParam === 'listener';
+
+    // 同一ブラウザ・同一PC間の即時通信チャンネル
+    const GACHA_CHANNEL_NAME = 'obs_gacha_voice_bridge_v1';
+    const GACHA_STORAGE_KEY = 'obs_gacha_voice_trigger_v1';
+    let gachaChannel = null;
+    try {
+        if ('BroadcastChannel' in window) {
+            gachaChannel = new BroadcastChannel(GACHA_CHANNEL_NAME);
+        }
+    } catch (e) {}
+
     /* =========================================================================
        Web Audio API 効果音エンジン（OBS自動起動・リッチSE対応）
        ========================================================================= */
@@ -1107,6 +1122,13 @@
     }
 
     function playVoiceGachaSequence() {
+        // マイク専用モード（?role=mic）では自分は演出せず、受信側へトリガーを送信する
+        if (isMicSenderMode) {
+            broadcastGachaTrigger();
+            showVoiceToast('🎤 「ガチャポン」検知！OBSへ送信しました', 2000);
+            return;
+        }
+
         const now = Date.now();
         if (gachaIsPlaying || (now - lastTriggerTime < VOICE_COOLDOWN_MS)) return;
         gachaIsPlaying = true;
@@ -1335,11 +1357,50 @@
     let bgModeIdx = 0;
     const bgModes = ['', 'bg-preview-dark', 'bg-preview-green'];
 
+    // 外部（Chromeの音声認識タブ等）へガチャ発動コマンドを送信
+    function broadcastGachaTrigger() {
+        const payload = { type: 'TRIGGER_GACHA', ts: Date.now() };
+        try {
+            if (gachaChannel) {
+                gachaChannel.postMessage(payload);
+            }
+        } catch (e) {}
+        try {
+            localStorage.setItem(GACHA_STORAGE_KEY, JSON.stringify(payload));
+        } catch (e) {}
+    }
+
+    // 受信処理（OBSブラウザソース側で他タブ/他ウィンドウからの信号を受け取る）
+    function handleIncomingTrigger(data) {
+        if (!data || data.type !== 'TRIGGER_GACHA') return;
+        if (isMicSenderMode) return;
+        playVoiceGachaSequence();
+    }
+
+    if (gachaChannel) {
+        gachaChannel.onmessage = (event) => {
+            handleIncomingTrigger(event.data);
+        };
+    }
+
+    window.addEventListener('storage', (event) => {
+        if (event.key === GACHA_STORAGE_KEY && event.newValue) {
+            try {
+                handleIncomingTrigger(JSON.parse(event.newValue));
+            } catch (e) {}
+        }
+    });
+
     window.addEventListener('keydown', (e) => {
         const key = (e.key || '').toLowerCase();
         if (key === 'h') {
             e.preventDefault();
-            playVoiceGachaSequence();
+            if (isMicSenderMode) {
+                broadcastGachaTrigger();
+                showVoiceToast('📡 OBSへテスト送信しました', 1800);
+            } else {
+                playVoiceGachaSequence();
+            }
         } else if (key === 'd') {
             bgModeIdx = (bgModeIdx + 1) % bgModes.length;
             document.body.className = bgModes[bgModeIdx];
@@ -1386,6 +1447,17 @@
         const overlay = document.getElementById('startup-overlay');
         const startBtn = document.getElementById('startup-btn');
 
+        // 受信専用モード（?role=listener）はスタート画面を出さず完全透過で待機
+        if (isListenerMode) {
+            if (overlay) {
+                overlay.style.display = 'none';
+                overlay.classList.add('is-hidden');
+            }
+            ensureAudioReady();
+            showVoiceToast('📡 OBSガチャ受信スタンバイ（完全透過）', 2500);
+            return;
+        }
+
         // ?mic=1 または ?ui=0 の場合は初回オーバーレイを出さず即座に透過スタンバイ
         if (isUiHidden && overlay) {
             overlay.style.display = 'none';
@@ -1393,13 +1465,21 @@
             ensureAudioReady();
             startVoiceRecognition();
         } else if (overlay && startBtn) {
+            if (isMicSenderMode) {
+                startBtn.textContent = '🎤 クリックしてマイク送信モードを開始';
+            }
             startBtn.addEventListener('click', (e) => {
                 e.stopPropagation();
                 ensureAudioReady();
                 overlay.classList.add('is-hidden');
                 setTimeout(() => { overlay.style.display = 'none'; }, 450);
                 startVoiceRecognition();
-                showVoiceToast('🎤 マイク認識スタート！「ガチャポン」で発動', 3000);
+                showVoiceToast(
+                    isMicSenderMode
+                        ? '🎤 マイク送信スタート！「ガチャポン」と言うと送信します'
+                        : '🎤 マイク認識スタート！「ガチャポン」で発動',
+                    3000
+                );
             });
         } else {
             startVoiceRecognition();
