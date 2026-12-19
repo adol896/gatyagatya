@@ -1,0 +1,1415 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>OBS音声認識カプセルガチャ（完全透過・縦横対応）</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=M+PLUS+Rounded+1c:wght@700;800;900&display=swap" rel="stylesheet">
+    <style>
+        /* =========================================================================
+           OBSブラウザソース完全透過ベース（縦横レスポンシブ対応）
+           通常時はUIも筐体も一切表示されない完全透明状態
+           ========================================================================= */
+        * {
+            box-sizing: border-box;
+            -webkit-tap-highlight-color: transparent;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+            background: transparent !important;
+            font-family: 'M PLUS Rounded 1c', 'Hiragino Kaku Gothic ProN', sans-serif;
+            color: #ffffff;
+        }
+
+        /* ブラウザ単体テスト時の背景切替（Dキーで暗色/緑/透過切替） */
+        body.bg-preview-dark { background: radial-gradient(circle at 50% 45%, #1e293b 0%, #020617 100%) !important; }
+        body.bg-preview-green { background: #00b140 !important; }
+
+        /* 音声認識ステータス（通常時は完全非表示、エラーやSキー押下時のみ小さく表示） */
+        #voice-status-toast {
+            position: fixed;
+            top: 16px;
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 1200;
+            background: rgba(2, 6, 23, 0.88);
+            border: 1.5px solid #38bdf8;
+            color: #bae6fd;
+            font-size: 13px;
+            font-weight: 900;
+            padding: 6px 18px;
+            border-radius: 999px;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.75);
+            opacity: 0;
+            pointer-events: none;
+            transition: opacity 0.35s ease;
+            white-space: nowrap;
+        }
+        #voice-status-toast.is-visible {
+            opacity: 1;
+        }
+
+        /* 初回クリックでマイク＆効果音を有効化するオーバーレイ（クリック後は完全消去） */
+        #startup-overlay {
+            position: fixed;
+            inset: 0;
+            z-index: 2000;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            background: rgba(2, 6, 23, 0.72);
+            backdrop-filter: blur(6px);
+            transition: opacity 0.4s ease;
+        }
+        #startup-overlay.is-hidden {
+            opacity: 0;
+            pointer-events: none;
+        }
+        #startup-btn {
+            background: linear-gradient(135deg, #0ea5e9, #2563eb);
+            color: #ffffff;
+            border: 2.5px solid #e0f2fe;
+            border-radius: 999px;
+            padding: 16px 36px;
+            font-size: clamp(16px, 3vmin, 20px);
+            font-weight: 900;
+            font-family: inherit;
+            cursor: pointer;
+            box-shadow: 0 12px 32px rgba(14, 165, 233, 0.55);
+            transition: transform 0.15s ease, box-shadow 0.15s ease;
+        }
+        #startup-btn:hover { transform: scale(1.05); }
+        #startup-btn:active { transform: scale(0.96); }
+        #startup-hint {
+            margin-top: 14px;
+            font-size: 13px;
+            color: #cbd5e1;
+            text-align: center;
+            line-height: 1.6;
+            padding: 0 20px;
+        }
+
+        /* =========================================================================
+           演出ステージ全体（通常時は display:none で完全透明）
+           ========================================================================= */
+        #gacha-stage {
+            position: fixed;
+            inset: 0;
+            display: none;
+            align-items: center;
+            justify-content: center;
+            overflow: hidden;
+            pointer-events: none;
+            z-index: 800;
+        }
+
+        /* 画面揺れアニメーション */
+        @keyframes obsScreenShake {
+            0%, 100% { transform: translate(0, 0); }
+            15% { transform: translate(-10px, 6px) rotate(-1deg); }
+            30% { transform: translate(10px, -6px) rotate(1deg); }
+            45% { transform: translate(-8px, -4px); }
+            60% { transform: translate(8px, 5px); }
+            75% { transform: translate(-5px, 3px); }
+        }
+        .obs-shake-active {
+            animation: obsScreenShake 0.45s cubic-bezier(.36,.07,.19,.97) both;
+        }
+
+        /* =========================================================================
+           レアリティ枠フレーム（緑・紫・銀・金・虹）
+           ========================================================================= */
+        .frame-green { border: 4.5px solid #22c55e !important; box-shadow: 0 0 26px rgba(34, 197, 94, 0.85), inset 0 0 16px rgba(74, 222, 128, 0.35) !important; }
+        .frame-purple { border: 4.5px solid #a855f7 !important; box-shadow: 0 0 28px rgba(168, 85, 247, 0.9), inset 0 0 16px rgba(192, 132, 252, 0.4) !important; }
+        .frame-silver { border: 4.5px solid #e2e8f0 !important; box-shadow: 0 0 30px rgba(226, 232, 240, 0.95), inset 0 0 18px rgba(255, 255, 255, 0.55) !important; }
+        @keyframes goldShimmer {
+            0%, 100% { border-color: #facc15; box-shadow: 0 0 32px rgba(250, 204, 21, 0.95), inset 0 0 18px rgba(254, 240, 138, 0.55); }
+            50% { border-color: #fef08a; box-shadow: 0 0 46px rgba(245, 158, 11, 1), inset 0 0 28px rgba(255, 255, 255, 0.85); }
+        }
+        .frame-gold { border: 5px solid #facc15 !important; animation: goldShimmer 1.8s ease-in-out infinite; }
+        @keyframes rainbowCycle {
+            0% { border-color: #ff4d6d; box-shadow: 0 0 36px rgba(255, 77, 109, 0.98), inset 0 0 18px rgba(255, 255, 255, 0.6); }
+            25% { border-color: #facc15; box-shadow: 0 0 38px rgba(250, 204, 21, 0.98), inset 0 0 18px rgba(255, 255, 255, 0.6); }
+            50% { border-color: #22c55e; box-shadow: 0 0 38px rgba(34, 197, 94, 0.98), inset 0 0 18px rgba(255, 255, 255, 0.6); }
+            75% { border-color: #38bdf8; box-shadow: 0 0 38px rgba(56, 189, 248, 0.98), inset 0 0 18px rgba(255, 255, 255, 0.6); }
+            100% { border-color: #e879f9; box-shadow: 0 0 36px rgba(232, 121, 249, 0.98), inset 0 0 18px rgba(255, 255, 255, 0.6); }
+        }
+        .frame-rainbow { border: 5px solid #ff4d6d !important; animation: rainbowCycle 1.6s linear infinite; }
+
+        /* =========================================================================
+           出現するガチャ筐体（縦横対応・中央やや下にポップイン出現 → カプセル排出後に退場）
+           ========================================================================= */
+        #gacha-machine-wrap {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%) scale(0);
+            opacity: 0;
+            z-index: 840;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        @keyframes machinePopIn {
+            0% { transform: translate(-50%, -35%) scale(0.15); opacity: 0; }
+            60% { transform: translate(-50%, -54%) scale(1.08); opacity: 1; }
+            100% { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+        }
+        @keyframes machinePopOut {
+            0% { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+            100% { transform: translate(-50%, -30%) scale(0.35); opacity: 0; }
+        }
+        .machine-enter {
+            animation: machinePopIn 0.45s cubic-bezier(0.34, 1.56, 0.64, 1) forwards;
+        }
+        .machine-exit {
+            animation: machinePopOut 0.4s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+        }
+        #gacha-machine {
+            position: relative;
+            width: clamp(132px, 24vmin, 185px);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+        }
+        @keyframes gachaMachineShake {
+            0%, 100% { transform: rotate(0deg) scale(1); }
+            15% { transform: rotate(-5deg) scale(1.04); }
+            30% { transform: rotate(5deg) scale(1.04); }
+            45% { transform: rotate(-4deg) scale(1.02); }
+            60% { transform: rotate(4deg) scale(1.02); }
+            75% { transform: rotate(-2deg) scale(1.01); }
+        }
+        .gacha-anim-shake { animation: gachaMachineShake 0.6s cubic-bezier(.36,.07,.19,.97) both; }
+
+        .gacha-machine-cap {
+            width: 60%; height: clamp(16px, 3vmin, 22px);
+            border-radius: 14px 14px 0 0;
+            background: linear-gradient(90deg, #e11d48, #ef4444, #e11d48);
+            border: 2.5px solid #fde68a;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+            z-index: 2; display: flex; align-items: center; justify-content: center;
+        }
+        .gacha-machine-cap-bar { width: 40%; height: 4px; background: rgba(254, 243, 199, 0.9); border-radius: 999px; }
+
+        .gacha-dome-wrap {
+            position: relative;
+            width: 92%;
+            aspect-ratio: 1 / 0.9;
+            margin-top: -2px;
+            border-radius: 46%;
+            border: 3px solid rgba(255, 255, 255, 0.9);
+            background: radial-gradient(circle at 30% 25%, rgba(255, 255, 255, 0.8) 0%, rgba(255, 255, 255, 0.2) 38%, rgba(255, 255, 255, 0.08) 70%, rgba(15, 23, 42, 0.35) 100%);
+            box-shadow: inset 0 6px 16px rgba(255, 255, 255, 0.85), inset 0 -10px 18px rgba(0, 0, 0, 0.3), 0 12px 26px rgba(0, 0, 0, 0.55);
+            overflow: hidden;
+        }
+        #gacha-dome-capsules { position: relative; width: 100%; height: 100%; }
+        .gacha-dome-cap {
+            position: absolute;
+            width: 22%;
+            aspect-ratio: 1;
+            border-radius: 50%;
+            border: 1.5px solid rgba(255, 255, 255, 0.9);
+            overflow: hidden;
+            display: flex; flex-direction: column;
+            box-shadow: 0 2px 5px rgba(0, 0, 0, 0.35);
+        }
+        @keyframes gachaCapsuleStir {
+            0%, 100% { transform: translateY(0) rotate(0deg); }
+            50% { transform: translateY(-16px) rotate(22deg); }
+        }
+        .gacha-anim-stir { animation: gachaCapsuleStir 0.18s ease-in-out infinite; }
+        .gacha-dome-gloss {
+            position: absolute; top: 8%; left: 12%; width: 18%; height: 34%;
+            background: rgba(255, 255, 255, 0.6); border-radius: 50%; transform: rotate(-25deg);
+            filter: blur(1px); pointer-events: none;
+        }
+        .gacha-machine-base {
+            position: relative;
+            width: 96%;
+            height: clamp(72px, 13vmin, 102px);
+            margin-top: -10px;
+            border-radius: 20px;
+            background: linear-gradient(180deg, #e11d48, #9f1239);
+            border: 3px solid #fde68a;
+            box-shadow: 0 14px 28px rgba(0, 0, 0, 0.65);
+            display: flex; align-items: center; justify-content: space-between;
+            padding: 0 12px;
+        }
+        .gacha-chute-hole {
+            width: 38%; height: 56%;
+            background: #020617; border-radius: 12px;
+            border: 2.5px solid rgba(252, 211, 77, 0.85);
+            box-shadow: inset 0 4px 8px rgba(0, 0, 0, 0.95);
+            display: flex; align-items: center; justify-content: center;
+        }
+        .gacha-chute-flap { width: 65%; height: 6px; background: #334155; border-radius: 999px; margin-top: 30%; }
+        .gacha-crank-ring {
+            width: 40%; aspect-ratio: 1;
+            border-radius: 50%;
+            background: linear-gradient(135deg, #fde68a, #f59e0b);
+            border: 2.5px solid #ffffff;
+            box-shadow: 0 4px 10px rgba(0, 0, 0, 0.45);
+            display: flex; align-items: center; justify-content: center;
+        }
+        #gacha-crank {
+            width: 82%; height: 26%;
+            background: #ffffff; border-radius: 999px;
+            border: 1px solid #cbd5e1;
+            display: flex; align-items: center; justify-content: center;
+            box-shadow: 0 2px 4px rgba(0, 0, 0, 0.35);
+        }
+        @keyframes gachaCrankSpin { 0% { transform: rotate(0deg); } 50% { transform: rotate(220deg); } 100% { transform: rotate(360deg); } }
+        .gacha-anim-crank { animation: gachaCrankSpin 0.58s ease-in-out; }
+        .gacha-crank-dot { width: 22%; aspect-ratio: 1; border-radius: 50%; background: #f59e0b; }
+
+        /* =========================================================================
+           後光・フラッシュ・カットイン（画面中央に完全一致）
+           ========================================================================= */
+        #gacha-screen-flash { display: none; position: fixed; inset: 0; z-index: 890; pointer-events: none; background: #ffffff; }
+        @keyframes gachaFlashFade { 0% { opacity: 0.9; } 100% { opacity: 0; } }
+        .gacha-flash-anim { display: block !important; animation: gachaFlashFade 0.55s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+
+        #gacha-cinematic-backdrop {
+            display: none;
+            position: absolute;
+            inset: 0;
+            background: radial-gradient(circle at 50% 50%, rgba(2, 6, 23, 0.55) 0%, rgba(2, 6, 23, 0.14) 48%, transparent 74%);
+            pointer-events: none;
+        }
+        .gacha-sunburst {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: min(460px, 86vmin);
+            height: min(460px, 86vmin);
+            border-radius: 50%;
+            background: repeating-conic-gradient(from 0deg, rgba(253, 224, 71, 0.5) 0deg 10deg, transparent 10deg 20deg);
+            mask-image: radial-gradient(circle, rgba(0,0,0,1) 15%, rgba(0,0,0,0) 68%);
+            -webkit-mask-image: radial-gradient(circle, rgba(0,0,0,1) 15%, rgba(0,0,0,0) 68%);
+            animation: gachaSunburstSpin 3s linear infinite;
+            pointer-events: none;
+        }
+        .gacha-sunburst.is-rainbow {
+            background: repeating-conic-gradient(from 0deg, rgba(244, 114, 182, 0.58) 0deg 8deg, rgba(250, 204, 21, 0.58) 8deg 16deg, rgba(56, 189, 248, 0.58) 16deg 24deg, transparent 24deg 32deg);
+        }
+        @keyframes gachaSunburstSpin {
+            0% { transform: translate(-50%, -50%) rotate(0deg) scale(0.88); }
+            100% { transform: translate(-50%, -50%) rotate(180deg) scale(1.12); }
+        }
+
+        #gacha-cinematic-cutin {
+            display: none;
+            position: absolute;
+            top: 32%;
+            left: 0;
+            width: 100%;
+            padding: 10px 0;
+            border-top: 3.5px solid #ffffff;
+            border-bottom: 3.5px solid #ffffff;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            z-index: 875;
+            pointer-events: none;
+        }
+        .gacha-cutin-anim { display: flex !important; animation: gachaCutinSweep 1.38s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+        @keyframes gachaCutinSweep {
+            0% { transform: translateX(-115%) skewX(-14deg); opacity: 0; }
+            16% { transform: translateX(0%) skewX(-14deg); opacity: 1; }
+            84% { transform: translateX(0%) skewX(-14deg) scale(1.03); opacity: 1; }
+            100% { transform: translateX(115%) skewX(-14deg); opacity: 0; }
+        }
+
+        /* =========================================================================
+           カプセル排出本体（筐体から画面中央へ）
+           ========================================================================= */
+        #gacha-center-capsule-wrap {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: clamp(146px, 26vmin, 178px);
+            height: clamp(146px, 26vmin, 178px);
+            transform: translate(-50%, -50%);
+            display: none;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            z-index: 860;
+        }
+        #gacha-center-glow {
+            position: absolute;
+            top: 50%; left: 50%;
+            transform: translate(-50%, -50%);
+            width: 140%; height: 140%;
+            border-radius: 50%;
+            filter: blur(22px);
+        }
+        #gacha-center-capsule { position: relative; width: 92%; height: 92%; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+        #gacha-cap-top { width: 100%; height: 50%; border-radius: 999px 999px 0 0; border: 3.5px solid #ffffff; box-shadow: 0 10px 24px rgba(0, 0, 0, 0.65); position: relative; overflow: hidden; }
+        .gacha-cap-highlight { position: absolute; top: 14%; left: 14%; width: 28%; height: 26%; background: rgba(255, 255, 255, 0.65); border-radius: 50%; transform: rotate(-25deg); filter: blur(1px); }
+        #gacha-cap-ring { width: 106%; height: 10%; margin: -4% 0; background: linear-gradient(90deg, #fde68a, #ffffff, #fde68a); border-radius: 999px; border: 2px solid #334155; box-shadow: 0 4px 10px rgba(0, 0, 0, 0.5); z-index: 2; }
+        #gacha-cap-bottom { width: 100%; height: 50%; border-radius: 0 0 999px 999px; background: linear-gradient(180deg, #ffffff, #e2e8f0); border: 3.5px solid #ffffff; box-shadow: 0 10px 24px rgba(0, 0, 0, 0.65); display: flex; align-items: center; justify-content: center; font-size: clamp(22px, 4vmin, 30px); color: rgba(100, 116, 139, 0.45); }
+
+        @keyframes gachaFlyToCenter {
+            0% { transform: translate(calc(-50% - 18px), calc(-50% + 26px)) scale(0.18) rotate(-260deg); opacity: 0; }
+            20% { opacity: 1; }
+            60% { transform: translate(-50%, calc(-50% - 16px)) scale(1.14) rotate(14deg); opacity: 1; }
+            82% { transform: translate(-50%, calc(-50% + 6px)) scale(0.96) rotate(-5deg); opacity: 1; }
+            100% { transform: translate(-50%, -50%) scale(1) rotate(0deg); opacity: 1; }
+        }
+        .gacha-anim-fly { animation: gachaFlyToCenter 0.68s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+        @keyframes gachaCapsuleVibrate {
+            0%, 100% { transform: scale(1) rotate(0deg); }
+            25% { transform: scale(1.08) rotate(-6deg); }
+            50% { transform: scale(1.14) rotate(6deg); }
+            75% { transform: scale(1.18) rotate(-6deg); }
+        }
+        .gacha-anim-vibrate { animation: gachaCapsuleVibrate 0.34s ease-in-out infinite; }
+        @keyframes gachaLidTop { 0% { transform: translateY(0) rotate(0deg) scale(1); opacity: 1; } 100% { transform: translateY(-110px) translateX(-40px) rotate(-38deg) scale(0.85); opacity: 0; } }
+        @keyframes gachaLidBottom { 0% { transform: translateY(0) rotate(0deg) scale(1); opacity: 1; } 100% { transform: translateY(110px) translateX(40px) rotate(35deg) scale(0.85); opacity: 0; } }
+        .gacha-open-top { animation: gachaLidTop 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+        .gacha-open-bottom { animation: gachaLidBottom 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+
+        /* =========================================================================
+           カプセル中身の結果カード（10〜13秒表示 → 画面下へフェードアウト）
+           ========================================================================= */
+        #gacha-hero-anchor {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            z-index: 880;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+        }
+        #gacha-hero-reveal {
+            display: none;
+            position: relative;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+        }
+        #gacha-hero-card {
+            position: relative;
+            padding: clamp(16px, 3.2vmin, 26px) clamp(22px, 4.5vmin, 34px);
+            border-radius: 26px;
+            background: rgba(2, 6, 23, 0.94);
+            backdrop-filter: blur(12px);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            width: min(88vw, 390px);
+            text-align: center;
+        }
+        #gacha-hero-rank {
+            margin-bottom: 8px;
+            padding: 3px 16px;
+            border-radius: 999px;
+            font-weight: 900;
+            font-size: clamp(12px, 2.2vmin, 14px);
+            letter-spacing: 0.05em;
+            border: 1.5px solid #ffffff;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
+            white-space: nowrap;
+        }
+        #gacha-hero-icon {
+            font-size: clamp(58px, 12vmin, 86px);
+            line-height: 1;
+            margin: 4px 0;
+            filter: drop-shadow(0 8px 18px rgba(0, 0, 0, 0.9));
+        }
+        .gacha-hero-pedestal {
+            width: 96px; height: 8px; margin-top: 6px;
+            border-radius: 999px;
+            background: linear-gradient(90deg, #fde68a, #ffffff, #fde68a);
+            box-shadow: 0 4px 10px rgba(0, 0, 0, 0.5);
+        }
+        #gacha-hero-badge {
+            margin-top: 10px;
+            padding: 6px 18px;
+            border-radius: 999px;
+            background: rgba(255, 255, 255, 0.14);
+            border: 1.5px solid rgba(255, 255, 255, 0.35);
+            color: #ffffff;
+            font-weight: 900;
+            font-size: clamp(16px, 3vmin, 22px);
+            line-height: 1.3;
+            box-shadow: 0 4px 10px rgba(0, 0, 0, 0.4);
+        }
+        #gacha-hero-season {
+            margin-top: 6px;
+            font-size: clamp(11px, 2vmin, 13px);
+            font-weight: 800;
+            color: #6ee7b7;
+        }
+        #gacha-hero-fortune {
+            margin-top: 8px;
+            color: #fef3c7;
+            font-weight: 800;
+            font-size: clamp(13px, 2.5vmin, 16px);
+            line-height: 1.5;
+        }
+
+        /* 結果表示タイマーバー（残り時間をさりげなく表示） */
+        .gacha-timer-bar-wrap {
+            width: 100%;
+            height: 4px;
+            margin-top: 12px;
+            background: rgba(255, 255, 255, 0.16);
+            border-radius: 999px;
+            overflow: hidden;
+        }
+        #gacha-timer-bar {
+            width: 100%;
+            height: 100%;
+            background: linear-gradient(90deg, #38bdf8, #fde047);
+            transform-origin: left center;
+        }
+        @keyframes timerShrink {
+            from { transform: scaleX(1); }
+            to { transform: scaleX(0); }
+        }
+
+        @keyframes gachaHeroPop {
+            0% { transform: scale(0.15) translateY(28px); opacity: 0; }
+            55% { transform: scale(1.1) translateY(-6px); opacity: 1; }
+            80% { transform: scale(0.97) translateY(2px); opacity: 1; }
+            100% { transform: scale(1) translateY(0); opacity: 1; }
+        }
+        .gacha-anim-hero-pop { animation: gachaHeroPop 0.55s cubic-bezier(0.34, 1.56, 0.64, 1) forwards; }
+
+        @keyframes gachaHeroFloat {
+            0%, 100% { transform: translateY(0px) scale(1); }
+            50% { transform: translateY(-7px) scale(1.015); }
+        }
+        .gacha-anim-hero-float { animation: gachaHeroFloat 2.4s ease-in-out infinite; }
+
+        /* 画面下へフェードアウト退場 */
+        @keyframes gachaFadeOutDown {
+            0% { transform: translateY(0px) scale(1); opacity: 1; }
+            100% { transform: translateY(38vh) scale(0.88); opacity: 0; }
+        }
+        .gacha-anim-fadeout-down {
+            animation: gachaFadeOutDown 0.85s cubic-bezier(0.4, 0, 0.2, 1) forwards !important;
+        }
+
+        /* パーティクル・衝撃波・紙吹雪 */
+        @keyframes gachaParticleBurst { 0% { transform: translate(-50%, -50%) scale(1); opacity: 1; } 100% { transform: translate(calc(-50% + var(--tx)), calc(-50% + var(--ty))) scale(0); opacity: 0; } }
+        .gacha-sparkle { position: absolute; pointer-events: none; font-size: clamp(22px, 4vmin, 30px); z-index: 895; animation: gachaParticleBurst 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+        @keyframes gachaShockwave { 0% { transform: translate(-50%, -50%) scale(0.2); opacity: 0.95; border-width: 10px; } 100% { transform: translate(-50%, -50%) scale(2.9); opacity: 0; border-width: 1px; } }
+        .gacha-shockwave-ring { position: absolute; top: 50%; left: 50%; width: 160px; height: 160px; border-radius: 50%; border-style: solid; pointer-events: none; z-index: 885; animation: gachaShockwave 0.78s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+        @keyframes gachaConfetti { 0% { transform: translate(-50%, -50%) rotate(0deg) scale(1); opacity: 1; } 70% { opacity: 1; } 100% { transform: translate(calc(-50% + var(--cx)), calc(-50% + var(--cy))) rotate(var(--crot)) scale(0.75); opacity: 0; } }
+        .gacha-confetti-piece { position: absolute; top: 50%; left: 50%; width: 10px; height: 16px; border-radius: 2px; pointer-events: none; z-index: 895; animation: gachaConfetti 1.35s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+    </style>
+</head>
+<body>
+
+    <!-- 初回クリック用スタートボタン（マイクと効果音の制限を解除） -->
+    <div id="startup-overlay">
+        <button id="startup-btn">🎤 クリックして音声認識＆効果音をスタート</button>
+        <div id="startup-hint">
+            スタート後、画面は完全透過になります。<br>
+            「ガチャポン」「ガシャポン」と言うと自動排出 / Hキーでテスト / Dキーで背景切替
+        </div>
+    </div>
+
+    <!-- 音声認識トースト（通常時は完全透明） -->
+    <div id="voice-status-toast">🎤 マイク認識スタンバイ</div>
+
+    <!-- 完全透過メイン演出ステージ（通常時は display:none） -->
+    <div id="gacha-stage">
+        <div id="gacha-screen-flash"></div>
+        <div id="gacha-cinematic-backdrop">
+            <div id="gacha-cinematic-sunburst" class="gacha-sunburst"></div>
+        </div>
+        <div id="gacha-cinematic-cutin">
+            <div id="gacha-cutin-sub" style="font-size:12px; font-weight:900; letter-spacing:0.22em; color:#0f172a;">LUCKY CHANCE!!</div>
+            <div id="gacha-cutin-main" style="font-size:clamp(19px, 3.6vmin, 26px); font-weight:900; color:#020617; letter-spacing:0.06em;">⭐⭐⭐⭐ 星4 確定!!</div>
+        </div>
+
+        <!-- 出現するガチャ筐体 -->
+        <div id="gacha-machine-wrap">
+            <div id="gacha-machine">
+                <div id="gacha-machine-cap" class="gacha-machine-cap">
+                    <div class="gacha-machine-cap-bar"></div>
+                </div>
+                <div class="gacha-dome-wrap">
+                    <div id="gacha-dome-capsules"></div>
+                    <div class="gacha-dome-gloss"></div>
+                </div>
+                <div id="gacha-machine-base" class="gacha-machine-base">
+                    <div class="gacha-chute-hole">
+                        <div class="gacha-chute-flap"></div>
+                    </div>
+                    <div class="gacha-crank-ring">
+                        <div id="gacha-crank">
+                            <div class="gacha-crank-dot"></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 排出カプセル本体 -->
+        <div id="gacha-center-capsule-wrap">
+            <div id="gacha-center-glow"></div>
+            <div id="gacha-center-capsule">
+                <div id="gacha-cap-top"><div class="gacha-cap-highlight"></div></div>
+                <div id="gacha-cap-ring"></div>
+                <div id="gacha-cap-bottom">★</div>
+            </div>
+        </div>
+
+        <!-- カプセル中身の結果カード（11.5秒間表示 → 画面下へフェードアウト） -->
+        <div id="gacha-hero-anchor">
+            <div id="gacha-hero-reveal">
+                <div id="gacha-hero-rays" class="gacha-sunburst" style="width:min(420px, 82vmin); height:min(420px, 82vmin); opacity:0.85;"></div>
+                <div id="gacha-hero-card" class="frame-gold">
+                    <div id="gacha-hero-rank">🟡 SUPER RARE ★★★★★</div>
+                    <div id="gacha-hero-icon">🎅</div>
+                    <div class="gacha-hero-pedestal"></div>
+                    <div id="gacha-hero-badge">聖夜のミニサンタ</div>
+                    <div id="gacha-hero-season">🎄 冬・クリスマス</div>
+                    <div id="gacha-hero-fortune">赤い小物を身につけると嬉しいサプライズが！</div>
+                    <div class="gacha-timer-bar-wrap">
+                        <div id="gacha-timer-bar"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+<script>
+    /* =========================================================================
+       設定定数
+       ========================================================================= */
+    // カプセルの中身を表示する時間（ミリ秒）: 10〜13秒の中央値 11.5秒
+    const RESULT_DISPLAY_DURATION_MS = 11500;
+    // 同じ言葉を連続誤認識しないためのクールダウン（ミリ秒）
+    const VOICE_COOLDOWN_MS = 3500;
+    // 反応するキーワード（ひらがな・カタカナ・漢字・英語揺れ対応）
+    const TRIGGER_KEYWORDS = [
+        'ガチャポン', 'がちゃぽん', 'ガシャポン', 'がしゃぽん',
+        'ガチャガチャ', 'がちゃがちゃ', 'ガチャ', 'がちゃ', 'ガシャ', 'がしゃ',
+        'gachapon', 'gashapon'
+    ];
+
+    /* =========================================================================
+       Web Audio API 効果音エンジン（OBS自動起動・リッチSE対応）
+       ========================================================================= */
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
+    let soundEnabled = true;
+
+    function ensureAudioReady() {
+        if (!soundEnabled || !audioCtx) return null;
+        if (audioCtx.state === 'suspended' || audioCtx.state === 'interrupted') {
+            audioCtx.resume().catch(() => {});
+        }
+        return audioCtx;
+    }
+
+    // 1. 筐体ポップイン出現音（「ポーン！」）
+    function playMachineAppearSE() {
+        const ctx = ensureAudioReady();
+        if (!ctx) return;
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(240, now);
+        osc.frequency.exponentialRampToValueAtTime(620, now + 0.14);
+        osc.frequency.exponentialRampToValueAtTime(520, now + 0.24);
+        gain.gain.setValueAtTime(0.01, now);
+        gain.gain.linearRampToValueAtTime(0.22, now + 0.04);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+        osc.connect(gain); gain.connect(ctx.destination);
+        osc.start(now); osc.stop(now + 0.3);
+
+        // キラッと小さなベル
+        const bell = ctx.createOscillator();
+        const bGain = ctx.createGain();
+        bell.type = 'triangle';
+        bell.frequency.setValueAtTime(1046.5, now + 0.08);
+        bGain.gain.setValueAtTime(0.08, now + 0.08);
+        bGain.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+        bell.connect(bGain); bGain.connect(ctx.destination);
+        bell.start(now + 0.08); bell.stop(now + 0.3);
+    }
+
+    // 2. ハンドル回転＆ドーム内カプセル攪拌音（「ガチャガチャッ＋コロコロ」）
+    function playGachaCrankSE() {
+        const ctx = ensureAudioReady();
+        if (!ctx) return;
+        const now = ctx.currentTime;
+        // メカ的なクリック回転音
+        for (let i = 0; i < 4; i++) {
+            const t = now + i * 0.11;
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'triangle';
+            osc.frequency.setValueAtTime(210 + i * 55, t);
+            osc.frequency.exponentialRampToValueAtTime(120, t + 0.07);
+            gain.gain.setValueAtTime(0.18, t);
+            gain.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+            osc.connect(gain); gain.connect(ctx.destination);
+            osc.start(t); osc.stop(t + 0.1);
+        }
+        // カプセル同士がぶつかる「コロコロ」音
+        const rattleFreqs = [880, 1120, 960, 1340, 1020, 1250];
+        rattleFreqs.forEach((f, idx) => {
+            const t = now + 0.05 + idx * 0.07;
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.setValueAtTime(f + Math.random() * 120, t);
+            gain.gain.setValueAtTime(0.055, t);
+            gain.gain.exponentialRampToValueAtTime(0.001, t + 0.05);
+            osc.connect(gain); gain.connect(ctx.destination);
+            osc.start(t); osc.stop(t + 0.06);
+        });
+    }
+
+    // 3. カプセル排出音（「ポンッ！」＋バウンド）
+    function playGachaPopSE() {
+        const ctx = ensureAudioReady();
+        if (!ctx) return;
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(280, now);
+        osc.frequency.exponentialRampToValueAtTime(920, now + 0.14);
+        gain.gain.setValueAtTime(0.24, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+        osc.connect(gain); gain.connect(ctx.destination);
+        osc.start(now); osc.stop(now + 0.19);
+
+        // 着地バウンドの小さな音
+        const bounce = ctx.createOscillator();
+        const bGain = ctx.createGain();
+        bounce.type = 'sine';
+        bounce.frequency.setValueAtTime(420, now + 0.42);
+        bounce.frequency.exponentialRampToValueAtTime(220, now + 0.5);
+        bGain.gain.setValueAtTime(0.11, now + 0.42);
+        bGain.gain.exponentialRampToValueAtTime(0.001, now + 0.52);
+        bounce.connect(bGain); bGain.connect(ctx.destination);
+        bounce.start(now + 0.42); bounce.stop(now + 0.54);
+    }
+
+    // 4. カットインテロップ音（キラーン！）
+    function playCutinTelopSE(stars = 4) {
+        const ctx = ensureAudioReady();
+        if (!ctx) return;
+        try {
+            const now = ctx.currentTime;
+            const sweepOsc = ctx.createOscillator();
+            const sweepGain = ctx.createGain();
+            sweepOsc.type = 'sawtooth';
+            sweepOsc.frequency.setValueAtTime(stars >= 5 ? 360 : 280, now);
+            sweepOsc.frequency.exponentialRampToValueAtTime(stars >= 5 ? 2400 : 1750, now + 0.16);
+            sweepGain.gain.setValueAtTime(0.18, now);
+            sweepGain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+            sweepOsc.connect(sweepGain); sweepGain.connect(ctx.destination);
+            sweepOsc.start(now); sweepOsc.stop(now + 0.24);
+
+            const chimeNotes = stars >= 5 ? [880, 1174.66, 1396.91, 1760, 2349.32] : [783.99, 1046.5, 1318.51, 1567.98];
+            chimeNotes.forEach((freq, idx) => {
+                const t = now + 0.1 + idx * 0.045;
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(freq, t);
+                gain.gain.setValueAtTime(0.16, t);
+                gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.45);
+                osc.connect(gain); gain.connect(ctx.destination);
+                osc.start(t); osc.stop(t + 0.48);
+            });
+        } catch (e) {}
+    }
+
+    // 5. 開封直前の振動・期待感ビルドアップ音（ドラムロール風パルス）
+    function playCapsuleVibrateSE(stars = 3) {
+        const ctx = ensureAudioReady();
+        if (!ctx) return;
+        const now = ctx.currentTime;
+        const pulses = stars >= 4 ? 7 : 5;
+        const baseFreq = stars >= 5 ? 190 : 150;
+        for (let i = 0; i < pulses; i++) {
+            const t = now + i * 0.075;
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = stars >= 4 ? 'sawtooth' : 'triangle';
+            const freq = baseFreq + i * (stars >= 4 ? 38 : 22);
+            osc.frequency.setValueAtTime(freq, t);
+            osc.frequency.exponentialRampToValueAtTime(freq * 1.15, t + 0.05);
+            gain.gain.setValueAtTime(0.08 + i * 0.015, t);
+            gain.gain.exponentialRampToValueAtTime(0.001, t + 0.065);
+            osc.connect(gain); gain.connect(ctx.destination);
+            osc.start(t); osc.stop(t + 0.07);
+        }
+    }
+
+    // 6. カプセル開封「パカッ！」＋爆発音
+    function playCapsuleOpenSE(stars = 3) {
+        const ctx = ensureAudioReady();
+        if (!ctx) return;
+        const now = ctx.currentTime;
+        // 弾ける「ポン！」
+        const pop = ctx.createOscillator();
+        const pGain = ctx.createGain();
+        pop.type = 'sine';
+        pop.frequency.setValueAtTime(520, now);
+        pop.frequency.exponentialRampToValueAtTime(140, now + 0.12);
+        pGain.gain.setValueAtTime(0.28, now);
+        pGain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+        pop.connect(pGain); pGain.connect(ctx.destination);
+        pop.start(now); pop.stop(now + 0.16);
+
+        // レアリティが高いほど豪華なキラキラノイズ
+        if (stars >= 4) {
+            playGachaCymbalSE(stars >= 5 ? 1.45 : 1.0, stars >= 5 ? 0.34 : 0.22);
+        }
+    }
+
+    function playGachaCymbalSE(duration = 1.15, volume = 0.28) {
+        const ctx = ensureAudioReady();
+        if (!ctx) return;
+        const now = ctx.currentTime;
+        const bufferSize = Math.floor(ctx.sampleRate * duration);
+        const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+        const data = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) {
+            data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / bufferSize, 2.2);
+        }
+        const noise = ctx.createBufferSource(); noise.buffer = buffer;
+        const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.setValueAtTime(3400, now);
+        const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.setValueAtTime(6800, now); bp.Q.value = 1.4;
+        const gain = ctx.createGain(); gain.gain.setValueAtTime(volume, now); gain.gain.exponentialRampToValueAtTime(0.0008, now + duration);
+        noise.connect(hp); hp.connect(bp); bp.connect(gain); gain.connect(ctx.destination);
+        noise.start(now); noise.stop(now + duration);
+    }
+
+    // 7. ファンファーレ＆余韻アルペジオ（レアリティ別）
+    function playGachaFanfareSE(rarityKey, stars) {
+        const ctx = ensureAudioReady();
+        if (!ctx) return;
+        const now = ctx.currentTime;
+        let notes = [523.25, 659.25, 783.99];
+        if (stars >= 5 || rarityKey === 'UR') {
+            notes = [523.25, 659.25, 783.99, 1046.5, 1318.5, 1567.98, 2093.0];
+        } else if (stars >= 4 || rarityKey === 'SR') {
+            notes = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+        } else if (stars === 3) {
+            notes = [523.25, 659.25, 783.99, 1046.5];
+        }
+
+        notes.forEach((freq, idx) => {
+            const t = now + idx * 0.068;
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            osc.type = (stars >= 4) ? 'triangle' : 'sine';
+            osc.frequency.setValueAtTime(freq, t);
+            gain.gain.setValueAtTime(0.18, t);
+            gain.gain.exponentialRampToValueAtTime(0.001, t + 0.45);
+            osc.connect(gain); gain.connect(ctx.destination);
+            osc.start(t); osc.stop(t + 0.48);
+        });
+
+        // ★4以上は煌めく余韻ベル・アルペジオ
+        if (stars >= 4 || rarityKey === 'SR' || rarityKey === 'UR') {
+            const shimmer = stars >= 5
+                ? [1567.98, 2093.0, 2637.02, 3135.96]
+                : [1318.51, 1567.98, 2093.0];
+            shimmer.forEach((freq, idx) => {
+                const t = now + 0.45 + idx * 0.08;
+                const osc = ctx.createOscillator();
+                const gain = ctx.createGain();
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(freq, t);
+                gain.gain.setValueAtTime(0.08, t);
+                gain.gain.exponentialRampToValueAtTime(0.0006, t + 0.65);
+                osc.connect(gain); gain.connect(ctx.destination);
+                osc.start(t); osc.stop(t + 0.68);
+            });
+        }
+    }
+
+    // 8. 結果カード退場音（さりげないフェードアウト「スゥッ…」）
+    function playFadeOutSE() {
+        const ctx = ensureAudioReady();
+        if (!ctx) return;
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(520, now);
+        osc.frequency.exponentialRampToValueAtTime(180, now + 0.45);
+        gain.gain.setValueAtTime(0.08, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.5);
+        osc.connect(gain); gain.connect(ctx.destination);
+        osc.start(now); osc.stop(now + 0.52);
+    }
+
+    /* =========================================================================
+       レアリティ・カプセルデータ定義（全18テーマ・2,160種）
+       ========================================================================= */
+    const GACHA_RARITIES = [
+        { key: 'C', label: 'COMMON', frameEmoji: '🟢', frameClass: 'frame-green', badgeBg: '#16a34a', badgeColor: '#ffffff', weight: 40 },
+        { key: 'UC', label: 'UNCOMMON', frameEmoji: '🟣', frameClass: 'frame-purple', badgeBg: '#9333ea', badgeColor: '#ffffff', weight: 28 },
+        { key: 'R', label: 'RARE', frameEmoji: '⚪', frameClass: 'frame-silver', badgeBg: '#e2e8f0', badgeColor: '#0f172a', weight: 18 },
+        { key: 'SR', label: 'SUPER RARE', frameEmoji: '🟡', frameClass: 'frame-gold', badgeBg: 'linear-gradient(90deg, #facc15, #f59e0b)', badgeColor: '#0f172a', weight: 10 },
+        { key: 'UR', label: 'ULTRA RARE', frameEmoji: '🌈', frameClass: 'frame-rainbow', badgeBg: 'linear-gradient(90deg, #ec4899, #eab308, #22c55e, #3b82f6)', badgeColor: '#ffffff', weight: 4 }
+    ];
+
+    const GACHA_SEASONS = {
+        yokai: {
+            label: '⛩️ 日本の妖怪', capBg: 'linear-gradient(90deg, #b91c1c, #ef4444, #b91c1c)', baseBg: 'linear-gradient(180deg, #991b1b, #450a0a)',
+            items: [
+                { icon: '🦊', name: '九尾の妖狐', fortune: '直感と魅力が冴えわたる日！華やかな色の小物が吉！' },
+                { icon: '👺', name: '霊峰の大天狗', fortune: '羽団扇が逆風を追い風に変える！思い切った決断が大吉！' },
+                { icon: '🥒', name: '相撲好きの河童', fortune: '水分補給と礼儀正しい挨拶が思いがけない幸運を招く！' },
+                { icon: '❄️', name: '銀世界の雪女', fortune: 'クールな判断力が光る日！落ち着いて行動すれば大成功！' },
+                { icon: '👘', name: '幸運の座敷童子', fortune: 'お部屋をキレイに整えると嬉しいサプライズが舞い込む！' },
+                { icon: '🐱', name: '二尾の踊り猫又', fortune: 'リズムに乗って楽しく過ごすと人気運と笑顔が急上昇！' },
+                { icon: '🏮', name: '陽気な提灯お化け', fortune: 'ユーモアたっぷりの会話が周りの空気を明るく照らす！' },
+                { icon: '☂️', name: '一本足のから傘小僧', fortune: '雨の日や急な予定変更も楽しく乗り切れるラッキー運！' },
+                { icon: '🐍', name: '神話の八岐大蛇', fortune: '圧倒的なパワーが宿る日！大きな目標に挑むなら今！' },
+                { icon: '🐉', name: '雲雨を操る八大龍王', fortune: '運気が天へと昇る大開運日！願い事を口に出してみよう！' }
+            ]
+        },
+        monster: {
+            label: '🐉 外国モンスター', capBg: 'linear-gradient(90deg, #1d4ed8, #3b82f6, #1d4ed8)', baseBg: 'linear-gradient(180deg, #1e40af, #172554)',
+            items: [
+                { icon: '🐉', name: 'エンシェントドラゴン', fortune: '王者の風格が備わる日！堂々と挑戦すればすべてが味方する！' },
+                { icon: '🦅', name: '天空の守護獣グリフォン', fortune: '高い視野で物事を見渡すと最高のアイディアが閃く！' },
+                { icon: '🐺', name: '伝説の巨狼フェンリル', fortune: 'どんな壁も突き破る突破力が湧き上がる無敵の日！' },
+                { icon: '💧', name: '王冠キングスライム', fortune: '柔軟な発想と笑顔がピンチをチャンスにひっくり返す！' },
+                { icon: '🔥', name: '不死鳥フェニックス', fortune: '再挑戦に最高の運気！何度でも輝きを取り戻せる大吉日！' },
+                { icon: '🦄', name: '純白の聖獣ユニコーン', fortune: 'ピュアな優しさが奇跡のような素敵な出会いを引き寄せる！' },
+                { icon: '🗿', name: '古代のルーンゴーレム', fortune: 'コツコツ積み重ねた努力が揺るぎない大きな成果になる！' },
+                { icon: '💎', name: '紅玉の幻獣カーバンクル', fortune: 'キラキラした小物を身につけると強力な幸運バリアが発動！' },
+                { icon: '👼', name: '天界の戦乙女ヴァルキリー', fortune: '勝利の女神が微笑む日！勝負事やプレゼンに強運あり！' },
+                { icon: '🛡️', name: '聖騎士アークパラディン', fortune: '正義感と誠実な行動が最高の評価と祝福をもたらす大吉日！' }
+            ]
+        },
+        winter: {
+            label: '🎄 冬・クリスマス', capBg: 'linear-gradient(90deg, #e11d48, #ef4444, #e11d48)', baseBg: 'linear-gradient(180deg, #e11d48, #9f1239)',
+            items: [
+                { icon: '🎅', name: '聖夜のミニサンタ', fortune: '赤い小物を身につけると嬉しいサプライズが！' },
+                { icon: '⛄', name: 'マフラー雪だるま', fortune: '温かい飲み物でホッと一息つくと運気急上昇！' },
+                { icon: '🦌', name: '赤鼻のトナカイくん', fortune: 'フットワーク軽く動くと素敵な出会いの予感！' },
+                { icon: '🎄', name: 'きらめくミニツリー', fortune: 'お部屋に緑や光を飾ると金運・仕事運アップ！' },
+                { icon: '🎁', name: '秘密のプレゼントBOX', fortune: '思いがけないラッキーな贈り物や褒め言葉が届くかも！' },
+                { icon: '🌠', name: '聖夜のシューティングスター', fortune: '願い事が叶いやすい大吉日！目標を声に出してみよう！' },
+                { icon: '👑', name: 'スノークイーンの王冠', fortune: '主役級の輝きを放つ一日！自信を持って堂々と！' }
+            ]
+        },
+        sweets: {
+            label: '🍰 スイーツ＆カフェ', capBg: 'linear-gradient(90deg, #ec4899, #f472b6, #ec4899)', baseBg: 'linear-gradient(180deg, #db2777, #831843)',
+            items: [
+                { icon: '🍰', name: '王道イチゴショートケーキ', fortune: 'みんなに愛される王道運！素直な笑顔が一番の武器！' },
+                { icon: '🧁', name: 'ゆめかわカップケーキ', fortune: 'カラフルな小物やスイーツがハッピーな気分を連れてくる！' },
+                { icon: '🍩', name: 'チョコリングドーナツ', fortune: 'ご縁が丸く繋がる日！友達との会話にラッキーあり！' },
+                { icon: '🥞', name: 'ふわふわ蜂蜜パンケーキ', fortune: '朝ごはんや休憩をしっかり取ると一日中絶好調！' },
+                { icon: '🍮', name: '黄金カスタードプリン', fortune: '優しい気配りが周囲の心を溶かし、信頼が深まる！' }
+            ]
+        },
+        jewel: {
+            label: '💎 神秘の宝石・鉱物', capBg: 'linear-gradient(90deg, #06b6d4, #3b82f6, #06b6d4)', baseBg: 'linear-gradient(180deg, #0284c7, #1e3a8a)',
+            items: [
+                { icon: '💎', name: '永遠の輝きダイヤモンド', fortune: '揺るぎない自信と輝き！どんな目標も達成できる最強運！' },
+                { icon: '❤️', name: '情熱のルビー', fortune: '情熱と行動力が全開！思い切った一歩が大成功を呼ぶ！' },
+                { icon: '💙', name: '知性のサファイア', fortune: '冷静な判断力と集中力が冴えわたる知的な一日！' },
+                { icon: '🌈', name: '七色ホワイトオパール', fortune: '多彩な才能が花開く日！新しい趣味や挑戦に最適！' },
+                { icon: '👑', name: 'レインボーダイヤ', fortune: 'すべての宝石の力が集結！奇跡のような超大吉の一日！' }
+            ]
+        },
+        space: {
+            label: '🚀 銀河探検＆SF', capBg: 'linear-gradient(90deg, #0284c7, #6366f1, #0284c7)', baseBg: 'linear-gradient(180deg, #1e3a8a, #090d16)',
+            items: [
+                { icon: '🚀', name: '超光速スペースシャトル', fortune: 'ロケットスタート大成功！一気に目標地点へ到達できる！' },
+                { icon: '🤖', name: 'AIサポートドロイド', fortune: '最新ツールや便利な機能を味方につけると作業が爆速化！' },
+                { icon: '🛸', name: 'ワープクルーザー', fortune: '常識にとらわれない発想がブレイクスルーを起こす！' },
+                { icon: '✨', name: '超新星スーパーノヴァ', fortune: 'まばゆい輝きで周囲を圧倒！大ブレイクの予感！' }
+            ]
+        }
+    };
+
+    const GACHA_PREFIXES = [
+        { prefix: '', suffix: '', bonus: '' },
+        { prefix: 'きらめく', suffix: '', bonus: 'キラキラの輝きが幸運を倍増させます！' },
+        { prefix: '幸運の', suffix: '', bonus: '小さなラッキーが次々と連鎖する予感！' },
+        { prefix: 'ぷちぷち', suffix: 'ミニ', bonus: '身近なところに嬉しい発見が隠れています！' },
+        { prefix: '黄金の', suffix: 'DX', bonus: '金運・勝負運がグッと高まる一日！' },
+        { prefix: '夢見る', suffix: 'EX', bonus: '願い事をイメージすると素敵な引き寄せが！' }
+    ];
+
+    const FULL_GACHA_CATALOG = [];
+    Object.entries(GACHA_SEASONS).forEach(([seasonKey, seasonObj]) => {
+        GACHA_PREFIXES.forEach((mod) => {
+            seasonObj.items.forEach((baseItem) => {
+                FULL_GACHA_CATALOG.push({
+                    season: seasonKey,
+                    seasonLabel: seasonObj.label,
+                    capBg: seasonObj.capBg,
+                    baseBg: seasonObj.baseBg,
+                    icon: baseItem.icon,
+                    name: `${mod.prefix}${baseItem.name}${mod.suffix}`,
+                    fortune: mod.bonus ? `${baseItem.fortune} ${mod.bonus}` : baseItem.fortune
+                });
+            });
+        });
+    });
+
+    const CAPSULE_SHELL_COLORS = [
+        { top: 'linear-gradient(180deg, #ff5964, #e11d48)', glow: 'rgba(244, 63, 94, 0.85)' },
+        { top: 'linear-gradient(180deg, #38bdf8, #0284c7)', glow: 'rgba(14, 165, 233, 0.85)' },
+        { top: 'linear-gradient(180deg, #facc15, #eab308)', glow: 'rgba(234, 179, 8, 0.85)' },
+        { top: 'linear-gradient(180deg, #34d399, #059669)', glow: 'rgba(16, 185, 129, 0.85)' },
+        { top: 'linear-gradient(180deg, #c084fc, #9333ea)', glow: 'rgba(168, 85, 247, 0.85)' },
+        { top: 'linear-gradient(180deg, #fb923c, #ea580c)', glow: 'rgba(249, 115, 22, 0.85)' }
+    ];
+
+    /* =========================================================================
+       トースト通知（必要時のみ一時表示）
+       ========================================================================= */
+    let toastTimer = null;
+    function showVoiceToast(msg, duration = 2600) {
+        const toast = document.getElementById('voice-status-toast');
+        if (!toast) return;
+        toast.textContent = msg;
+        toast.classList.add('is-visible');
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+            toast.classList.remove('is-visible');
+        }, duration);
+    }
+
+    /* =========================================================================
+       ドーム内カプセル生成
+       ========================================================================= */
+    function initGachaDomeCapsules() {
+        const container = document.getElementById('gacha-dome-capsules');
+        if (!container) return;
+        container.innerHTML = '';
+        const positions = [
+            { left: '14%', top: '52%', rot: '-18deg' }, { left: '36%', top: '56%', rot: '24deg' },
+            { left: '58%', top: '52%', rot: '-12deg' }, { left: '22%', top: '34%', rot: '35deg' },
+            { left: '44%', top: '32%', rot: '-28deg' }, { left: '64%', top: '36%', rot: '15deg' },
+            { left: '32%', top: '16%', rot: '10deg' },  { left: '52%', top: '18%', rot: '-22deg' }
+        ];
+        positions.forEach((pos, idx) => {
+            const colorObj = CAPSULE_SHELL_COLORS[idx % CAPSULE_SHELL_COLORS.length];
+            const cap = document.createElement('div');
+            cap.className = 'gacha-dome-cap';
+            cap.style.left = pos.left;
+            cap.style.top = pos.top;
+            cap.style.transform = `rotate(${pos.rot})`;
+            const topHalf = document.createElement('div'); topHalf.style.height = '50%'; topHalf.style.background = colorObj.top;
+            const botHalf = document.createElement('div'); botHalf.style.height = '50%'; botHalf.style.background = '#ffffff';
+            cap.appendChild(topHalf); cap.appendChild(botHalf); container.appendChild(cap);
+        });
+    }
+
+    /* =========================================================================
+       ガチャ抽選＆演出ロジック
+       ========================================================================= */
+    let gachaIsPlaying = false;
+    let gachaTimers = [];
+    let lastTriggerTime = 0;
+
+    function clearGachaTimers() {
+        gachaTimers.forEach(t => clearTimeout(t));
+        gachaTimers = [];
+    }
+
+    function rollGachaRarityAndStars() {
+        const starDist = [
+            { stars: 1, rarityIdx: 0, weight: 8 },  { stars: 2, rarityIdx: 1, weight: 10 },
+            { stars: 3, rarityIdx: 2, weight: 12 }, { stars: 4, rarityIdx: 3, weight: 9 },
+            { stars: 5, rarityIdx: 4, weight: 5 }
+        ];
+        const total = starDist.reduce((sum, d) => sum + d.weight, 0);
+        let rand = Math.random() * total;
+        let chosen = starDist[2];
+        for (const d of starDist) {
+            rand -= d.weight;
+            if (rand <= 0) { chosen = d; break; }
+        }
+        return { rarity: GACHA_RARITIES[chosen.rarityIdx], stars: chosen.stars };
+    }
+
+    function triggerContainerShake() {
+        const stage = document.getElementById('gacha-stage');
+        stage.classList.remove('obs-shake-active');
+        void stage.offsetWidth;
+        stage.classList.add('obs-shake-active');
+    }
+
+    function triggerGachaScreenFlash(color = '#ffffff') {
+        const flashEl = document.getElementById('gacha-screen-flash');
+        flashEl.style.background = color;
+        flashEl.classList.remove('gacha-flash-anim');
+        void flashEl.offsetWidth;
+        flashEl.classList.add('gacha-flash-anim');
+        setTimeout(() => flashEl.classList.remove('gacha-flash-anim'), 600);
+    }
+
+    function spawnGachaSparkles(stageEl, stars, rarityKey) {
+        let emojis = ['✨', '⭐', '💫'];
+        if (stars === 5 || rarityKey === 'UR') emojis = ['🌟', '🌈', '💎', '👑', '✨', '🎉'];
+        else if (stars === 4 || rarityKey === 'SR') emojis = ['⭐', '✨', '💛', '🌟', '💫'];
+        else if (stars === 3) emojis = ['✨', '⭐', '💠', '💫'];
+        const count = stars >= 5 ? 36 : (stars === 4 ? 26 : 18);
+        for (let i = 0; i < count; i++) {
+            const sp = document.createElement('div');
+            sp.className = 'gacha-sparkle';
+            sp.textContent = emojis[i % emojis.length];
+            const angle = (Math.PI * 2 * i) / count + (Math.random() * 0.25);
+            const dist = (stars >= 4 ? 130 : 100) + Math.random() * 145;
+            sp.style.setProperty('--tx', `${Math.cos(angle) * dist}px`);
+            sp.style.setProperty('--ty', `${Math.sin(angle) * dist}px`);
+            sp.style.left = '50%'; sp.style.top = '50%';
+            stageEl.appendChild(sp);
+            setTimeout(() => sp.remove(), 950);
+        }
+    }
+
+    function spawnGachaShockwaves(stageEl, stars, rarityKey) {
+        const ringCount = stars >= 5 ? 3 : (stars === 4 ? 2 : 1);
+        const colors = (stars >= 5 || rarityKey === 'UR') ? ['#f472b6', '#facc15', '#38bdf8'] : ['#fde047', '#ffffff'];
+        for (let i = 0; i < ringCount; i++) {
+            setTimeout(() => {
+                const ring = document.createElement('div');
+                ring.className = 'gacha-shockwave-ring';
+                ring.style.borderColor = colors[i % colors.length];
+                stageEl.appendChild(ring);
+                setTimeout(() => ring.remove(), 800);
+            }, i * 140);
+        }
+    }
+
+    function spawnGachaConfetti(stageEl, stars) {
+        const palette = ['#f43f5e', '#facc15', '#22c55e', '#38bdf8', '#a855f7', '#fb923c', '#ffffff'];
+        const pieces = stars >= 5 ? 44 : 28;
+        for (let i = 0; i < pieces; i++) {
+            const conf = document.createElement('div');
+            conf.className = 'gacha-confetti-piece';
+            conf.style.background = palette[i % palette.length];
+            const angle = (Math.PI * 2 * i) / pieces + (Math.random() * 0.3);
+            const dist = 130 + Math.random() * 210;
+            conf.style.setProperty('--cx', `${Math.cos(angle) * dist}px`);
+            conf.style.setProperty('--cy', `${Math.sin(angle) * dist + 55}px`);
+            conf.style.setProperty('--crot', `${(Math.random() - 0.5) * 900}deg`);
+            stageEl.appendChild(conf);
+            setTimeout(() => conf.remove(), 1400);
+        }
+    }
+
+    /* メイン再生シーケンス */
+    function playVoiceGachaSequence() {
+        const now = Date.now();
+        if (gachaIsPlaying || (now - lastTriggerTime < VOICE_COOLDOWN_MS)) return;
+        gachaIsPlaying = true;
+        lastTriggerTime = now;
+        clearGachaTimers();
+        ensureAudioReady();
+
+        const { rarity, stars } = rollGachaRarityAndStars();
+        const item = FULL_GACHA_CATALOG[Math.floor(Math.random() * FULL_GACHA_CATALOG.length)];
+
+        let shell = CAPSULE_SHELL_COLORS[Math.floor(Math.random() * CAPSULE_SHELL_COLORS.length)];
+        if (stars >= 5 || rarity.key === 'UR') shell = { top: 'linear-gradient(135deg, #ec4899, #facc15, #22c55e, #3b82f6)', glow: 'rgba(250, 204, 21, 0.98)' };
+        else if (stars === 4 || rarity.key === 'SR') shell = { top: 'linear-gradient(180deg, #fde047, #d97706)', glow: 'rgba(250, 204, 21, 0.95)' };
+        else if (stars === 3) shell = { top: 'linear-gradient(180deg, #38bdf8, #0284c7)', glow: 'rgba(56, 189, 248, 0.9)' };
+
+        const stageEl = document.getElementById('gacha-stage');
+        const machineWrap = document.getElementById('gacha-machine-wrap');
+        const machineEl = document.getElementById('gacha-machine');
+        const machineCap = document.getElementById('gacha-machine-cap');
+        const machineBase = document.getElementById('gacha-machine-base');
+        const crankEl = document.getElementById('gacha-crank');
+        const domeCaps = document.querySelectorAll('.gacha-dome-cap');
+        const backdropEl = document.getElementById('gacha-cinematic-backdrop');
+        const sunburstEl = document.getElementById('gacha-cinematic-sunburst');
+        const cutinEl = document.getElementById('gacha-cinematic-cutin');
+        const capWrap = document.getElementById('gacha-center-capsule-wrap');
+        const capEl = document.getElementById('gacha-center-capsule');
+        const capTop = document.getElementById('gacha-cap-top');
+        const capBot = document.getElementById('gacha-cap-bottom');
+        const glowEl = document.getElementById('gacha-center-glow');
+        const heroEl = document.getElementById('gacha-hero-reveal');
+        const heroCardEl = document.getElementById('gacha-hero-card');
+        const heroRaysEl = document.getElementById('gacha-hero-rays');
+        const timerBar = document.getElementById('gacha-timer-bar');
+
+        // 初期化
+        machineCap.style.background = item.capBg;
+        machineBase.style.background = item.baseBg;
+        stageEl.style.display = 'flex';
+        heroEl.style.display = 'none';
+        heroEl.className = '';
+        capWrap.style.display = 'none';
+        capWrap.className = '';
+        backdropEl.style.display = 'none';
+        cutinEl.style.display = 'none';
+
+        // 1. 筐体出現 & ポップイン音
+        machineWrap.className = 'machine-enter';
+        machineEl.classList.remove('gacha-anim-shake');
+        crankEl.classList.remove('gacha-anim-crank');
+        void machineEl.offsetWidth;
+        playMachineAppearSE();
+
+        const tCrank = setTimeout(() => {
+            machineEl.classList.add('gacha-anim-shake');
+            crankEl.classList.add('gacha-anim-crank');
+            domeCaps.forEach(c => c.classList.add('gacha-anim-stir'));
+            playGachaCrankSE();
+        }, 380);
+
+        // 2. カプセル排出（筐体を引っ込めて中央へカプセルを飛来）
+        const tEject = setTimeout(() => {
+            domeCaps.forEach(c => c.classList.remove('gacha-anim-stir'));
+            machineWrap.className = 'machine-exit';
+
+            capTop.style.background = shell.top;
+            glowEl.style.background = shell.glow;
+            capTop.className = ''; capBot.className = '';
+            capEl.style.display = 'flex'; capEl.className = '';
+            capWrap.style.display = 'flex';
+            capWrap.className = 'gacha-anim-fly';
+            playGachaPopSE();
+
+            if (stars >= 3) {
+                backdropEl.style.display = 'block';
+                sunburstEl.className = (stars >= 5 || rarity.key === 'UR') ? 'gacha-sunburst is-rainbow' : 'gacha-sunburst';
+                const subEl = document.getElementById('gacha-cutin-sub');
+                const mainEl = document.getElementById('gacha-cutin-main');
+                if (stars >= 5) {
+                    cutinEl.style.background = 'linear-gradient(90deg, #ec4899, #facc15, #22c55e, #38bdf8, #a855f7)';
+                    subEl.textContent = '★ LEGENDARY MIRACLE ★'; mainEl.textContent = '🌟🌟🌟🌟🌟 星5 降臨!!';
+                } else if (stars === 4) {
+                    cutinEl.style.background = 'linear-gradient(90deg, #f59e0b, #fef08a, #f59e0b)';
+                    subEl.textContent = '✨ SUPER LUCKY CHANCE ✨'; mainEl.textContent = '⭐⭐⭐⭐ 星4 確定!!';
+                } else {
+                    cutinEl.style.background = 'linear-gradient(90deg, #0284c7, #bae6fd, #0284c7)';
+                    subEl.textContent = '✦ LUCKY CHANCE ✦'; mainEl.textContent = '⭐⭐⭐ 星3 出現!!';
+                }
+                cutinEl.classList.remove('gacha-cutin-anim');
+                void cutinEl.offsetWidth;
+                cutinEl.classList.add('gacha-cutin-anim');
+                playCutinTelopSE(stars);
+            }
+        }, 1000);
+
+        // 3. カプセル振動 & ビルドアップ音
+        const tVib = setTimeout(() => {
+            capEl.classList.add('gacha-anim-vibrate');
+            playCapsuleVibrateSE(stars);
+            if (stars >= 4) triggerContainerShake();
+        }, 1700);
+
+        // 4. 開封 & 結果カード表示（11.5秒間）
+        const tOpen = setTimeout(() => {
+            capEl.classList.remove('gacha-anim-vibrate');
+            capTop.classList.add('gacha-open-top');
+            capBot.classList.add('gacha-open-bottom');
+
+            if (stars >= 5 || rarity.key === 'UR') { triggerGachaScreenFlash('#fef08a'); triggerContainerShake(); }
+            else if (stars === 4 || rarity.key === 'SR') { triggerGachaScreenFlash('#ffffff'); }
+
+            spawnGachaShockwaves(stageEl, stars, rarity.key);
+            spawnGachaSparkles(stageEl, stars, rarity.key);
+            if (stars >= 4 || rarity.key === 'SR' || rarity.key === 'UR') spawnGachaConfetti(stageEl, stars);
+            
+            playCapsuleOpenSE(stars);
+            playGachaFanfareSE(rarity.key, stars);
+
+            heroCardEl.className = rarity.frameClass;
+            heroRaysEl.style.display = (stars >= 3) ? 'block' : 'none';
+            heroRaysEl.className = (stars >= 5 || rarity.key === 'UR') ? 'gacha-sunburst is-rainbow' : 'gacha-sunburst';
+
+            const rankEl = document.getElementById('gacha-hero-rank');
+            rankEl.textContent = `${rarity.frameEmoji} ${rarity.label} ${'★'.repeat(stars)}`;
+            rankEl.style.background = rarity.badgeBg; rankEl.style.color = rarity.badgeColor;
+
+            document.getElementById('gacha-hero-icon').textContent = item.icon;
+            document.getElementById('gacha-hero-badge').textContent = item.name;
+            document.getElementById('gacha-hero-season').textContent = item.seasonLabel;
+            document.getElementById('gacha-hero-fortune').textContent = item.fortune;
+
+            // タイマーバー再生
+            timerBar.style.animation = 'none';
+            void timerBar.offsetWidth;
+            timerBar.style.animation = `timerShrink ${RESULT_DISPLAY_DURATION_MS}ms linear forwards`;
+
+            heroEl.style.display = 'flex';
+            heroEl.classList.add('gacha-anim-hero-pop');
+        }, 2280);
+
+        // フローティング待機状態へ移行
+        const tFloat = setTimeout(() => {
+            capWrap.style.display = 'none';
+            heroEl.classList.remove('gacha-anim-hero-pop');
+            heroEl.classList.add('gacha-anim-hero-float');
+        }, 2860);
+
+        // 5. 11.5秒経過後に画面下へフェードアウト
+        const tFadeOut = setTimeout(() => {
+            playFadeOutSE();
+            heroEl.classList.remove('gacha-anim-hero-float');
+            heroEl.classList.add('gacha-anim-fadeout-down');
+            backdropEl.style.transition = 'opacity 0.75s ease';
+            backdropEl.style.opacity = '0';
+        }, 2280 + RESULT_DISPLAY_DURATION_MS);
+
+        // 6. 完全透明待機状態へリセット
+        const tClean = setTimeout(() => {
+            stageEl.style.display = 'none';
+            backdropEl.style.opacity = '1';
+            backdropEl.style.transition = '';
+            backdropEl.style.display = 'none';
+            cutinEl.style.display = 'none';
+            heroEl.style.display = 'none';
+            heroEl.className = '';
+            gachaIsPlaying = false;
+        }, 2280 + RESULT_DISPLAY_DURATION_MS + 900);
+
+        gachaTimers.push(tCrank, tEject, tVib, tOpen, tFloat, tFadeOut, tClean);
+    }
+
+    /* =========================================================================
+       Web Speech API 音声認識（常時リスニング・自動復帰対応）
+       「ガチャポン」「ガシャポン」等で自動起動
+       ========================================================================= */
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    let recognition = null;
+    let isRecognizing = false;
+    let isPermissionDenied = false;
+
+    function startVoiceRecognition() {
+        if (!SpeechRecognition) {
+            showVoiceToast('⚠️ お使いの環境は音声認識非対応です（Chrome推奨 / Hキーでテスト可）', 5000);
+            return;
+        }
+        if (isPermissionDenied) return;
+        try {
+            if (recognition) {
+                try { recognition.abort(); } catch (e) {}
+            }
+            recognition = new SpeechRecognition();
+            recognition.lang = 'ja-JP';
+            recognition.continuous = true;
+            recognition.interimResults = true;
+
+            recognition.onstart = () => {
+                isRecognizing = true;
+            };
+
+            recognition.onresult = (event) => {
+                for (let i = event.resultIndex; i < event.results.length; i++) {
+                    const transcript = (event.results[i][0].transcript || '').trim();
+                    const normalized = transcript.toLowerCase().replace(/\s+/g, '');
+                    const hit = TRIGGER_KEYWORDS.some(kw => normalized.includes(kw.toLowerCase()));
+                    if (hit && !gachaIsPlaying) {
+                        playVoiceGachaSequence();
+                        break;
+                    }
+                }
+            };
+
+            recognition.onerror = (event) => {
+                if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+                    isPermissionDenied = true;
+                    showVoiceToast('⚠️ マイク許可がブロックされています（HTTPS環境・Chromeで開いてください）', 6000);
+                }
+            };
+
+            recognition.onend = () => {
+                isRecognizing = false;
+                if (isPermissionDenied) return;
+                // 配信中に途切れても自動で再接続
+                setTimeout(() => {
+                    try { recognition.start(); } catch (e) {}
+                }, 400);
+            };
+
+            recognition.start();
+        } catch (e) {
+            console.warn('Voice init error:', e);
+        }
+    }
+
+    /* =========================================================================
+       テスト・確認用ショートカットキー（画面にはUIを出さない）
+       Hキー：手動テスト排出
+       Dキー：背景プレビュー切替（透過 → 暗色 → 緑）
+       Sキー：音声認識ステータス確認トースト
+       ========================================================================= */
+    let bgModeIdx = 0;
+    const bgModes = ['', 'bg-preview-dark', 'bg-preview-green'];
+
+    window.addEventListener('keydown', (e) => {
+        const key = (e.key || '').toLowerCase();
+        if (key === 'h') {
+            e.preventDefault();
+            playVoiceGachaSequence();
+        } else if (key === 'd') {
+            bgModeIdx = (bgModeIdx + 1) % bgModes.length;
+            document.body.className = bgModes[bgModeIdx];
+            const labels = ['背景: 透過 (OBS本番)', '背景: 暗色 (確認用)', '背景: 緑 (クロマキー)'];
+            showVoiceToast(labels[bgModeIdx], 1800);
+        } else if (key === 's') {
+            showVoiceToast(isRecognizing ? '🎤 マイク認識: 稼働中（「ガチャポン」で発動）' : '🎤 マイク認識: 待機/再接続中...', 2500);
+        }
+    });
+
+    /* =========================================================================
+       初期化
+       ========================================================================= */
+    window.addEventListener('DOMContentLoaded', () => {
+        initGachaDomeCapsules();
+
+        // URLパラメータ ?bg=green / ?bg=dark による初期背景切替
+        const params = new URLSearchParams(window.location.search);
+        const bgParam = params.get('bg');
+        if (bgParam === 'green') {
+            bgModeIdx = 2;
+            document.body.className = 'bg-preview-green';
+        } else if (bgParam === 'dark') {
+            bgModeIdx = 1;
+            document.body.className = 'bg-preview-dark';
+        }
+
+        // 初回クリックで音声認識とAudioContextを確実に有効化
+        const overlay = document.getElementById('startup-overlay');
+        const startBtn = document.getElementById('startup-btn');
+        if (overlay && startBtn) {
+            startBtn.addEventListener('click', () => {
+                ensureAudioReady();
+                overlay.classList.add('is-hidden');
+                setTimeout(() => { overlay.style.display = 'none'; }, 450);
+                startVoiceRecognition();
+                showVoiceToast('🎤 マイク認識スタート！「ガチャポン」で発動', 3000);
+            });
+        } else {
+            startVoiceRecognition();
+        }
+    });
+</script>
+</body>
+</html>
